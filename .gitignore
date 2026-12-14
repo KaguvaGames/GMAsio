@@ -1,0 +1,9 @@
+# build trees
+**/source/out/
+**/source/build/
+output/
+# binaries built by CMake into the extension folder
+# Boost headers copied here for a local build (see third_party/CMakeLists.txt)
+source/GMAsio_gml/extensions/GMAsio/source/third_party/boost/
+# extension-local CMake user presets
+CMakeUserPresets.json

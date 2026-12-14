@@ -1,0 +1,472 @@
+[gml_api]
+module GMAsio;
+
+// GMAsio: serial ports, TCP, UDP, DNS and WebSockets for GameMaker, powered by Boost.Asio (and Boost.Beast for
+// WebSockets). Boost Software License 1.0. Header-only: nothing but the extension's own library ships.
+//
+// Everything is a handle (an integer > 0): a serial port, a virtual serial port, a TCP connection or listener, a UDP
+// socket, a WebSocket connection or server. Functions that create one return the handle or a negative AsioError.
+// Functions that change something return an AsioError (Ok = 0). asio_last_error() explains the last failure.
+//
+// All I/O runs on the extension's own thread. You never wait: you pass a callback when you create a handle and it is
+// called on the game's main thread (next frame) with an AsioEvent struct: Connected, Data, Accepted, Closed, Error...
+// Received bytes wait in the handle's queue until you read them with asio_read / asio_read_string / asio_read_line,
+// from the callback or from any Step event. A Data event comes once per burst: after you read, the next arrival
+// sends another one.
+//
+// Streams (serial, TCP) are byte streams: a read takes what has arrived, in any chunking. Message handles (UDP,
+// WebSocket) keep message boundaries: a read takes the next whole message.
+// Off-platform (HTML5, mobile) every call returns undefined and does nothing.
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------------------------------------------------
+
+[global, bind = typed_gml]
+enum AsioError : int32
+{
+    Ok = 0,
+    InvalidHandle = -1,
+    InvalidArgument = -2,
+    NotFound = -3,            // no such serial port / host
+    AccessDenied = -4,        // port in use by another program, or no permission
+    OpenFailed = -5,
+    NotConnected = -6,        // the handle is not connected (yet), or was closed
+    WrongType = -7,           // e.g. asio_serial_set_dtr on a TCP handle
+    BufferTooSmall = -8,      // the next message does not fit: nothing was read
+    Unsupported = -9,         // not available on this platform or for this kind of handle
+    IoFailed = -10,
+    Busy = -11
+}
+
+[global, bind = typed_gml]
+enum AsioHandleType : int32
+{
+    None = 0,          // not a valid handle
+    Serial = 1,
+    VirtualSerial = 2, // the device side of a virtual serial port (asio_serial_create_virtual)
+    TcpClient = 3,     // a TCP connection (made by asio_tcp_connect, or accepted by a listener)
+    TcpListener = 4,
+    Udp = 5,
+    WsClient = 6,      // a WebSocket connection (made by asio_ws_connect, or accepted by a server)
+    WsServer = 7
+}
+
+[global, bind = typed_gml]
+enum AsioEventType : int32
+{
+    Connected = 0,     // the handle is ready: TCP / WebSocket connected, serial port or UDP socket open
+    Data = 1,          // bytes or messages are waiting: read them (size = bytes or messages queued)
+    Accepted = 2,      // a listener / server got a new connection: peer = its new handle (same callback)
+    Closed = 3,        // the other side closed, or the device was unplugged. The handle stays valid until asio_close
+    Error = 4,         // something failed: error = AsioError, message = details. Connect failures end here
+    PortAdded = 5,     // asio_serial_watch: a serial port appeared (name = port)
+    PortRemoved = 6    // asio_serial_watch: a serial port disappeared (name = port)
+}
+
+[global, bind = typed_gml]
+enum AsioParity : int32
+{
+    None = 0,
+    Odd = 1,
+    Even = 2
+}
+
+[global, bind = typed_gml]
+enum AsioStopBits : int32
+{
+    One = 0,
+    OnePointFive = 1,
+    Two = 2
+}
+
+[global, bind = typed_gml]
+enum AsioFlowControl : int32
+{
+    None = 0,
+    Software = 1,      // XON / XOFF
+    Hardware = 2       // RTS / CTS
+}
+
+[global, bind = typed_gml]
+enum AsioPortType : int32
+{
+    Unknown = 0,
+    Native = 1,        // a built-in / PCI / motherboard port
+    Usb = 2,           // a USB adapter or USB CDC device (Arduino, ESP32...): vid / pid are set
+    Bluetooth = 3,
+    Virtual = 4        // a pseudo terminal, com0com, socat...
+}
+
+// asio_serial_purge: which queue to empty
+[global, bind = typed_gml]
+enum AsioPurge : int32
+{
+    Input = 1,
+    Output = 2,
+    Both = 3
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Structs
+// ---------------------------------------------------------------------------------------------------------------------
+
+// The callback's only argument
+[global]
+class `[[AsioEvent]]` prototype Object
+{
+    [field, type_hint = `AsioEventType`]
+    property type : gmval { get; set; }
+    // The handle the event is about (0 for asio_serial_watch events)
+    [field] property handle : int32 { get; set; }
+    // Accepted: the new connection's handle
+    [field] property peer : int32 { get; set; }
+    // Data: bytes (streams) or messages (UDP / WebSocket) waiting to be read
+    [field] property size : int32 { get; set; }
+    // Error: an AsioError; Closed: Ok, or the error that closed it
+    [field] property error : int32 { get; set; }
+    // Error / Closed: what happened, in words
+    [field] property message : string { get; set; }
+    // Accepted / Connected: the remote address and port; PortAdded / PortRemoved: the port's name
+    [field] property address : string { get; set; }
+    [field] property port : int32 { get; set; }
+    [field] property name : string { get; set; }
+}
+
+// asio_serial_list
+[global]
+class `[[AsioSerialPortInfo]]` prototype Object
+{
+    // What asio_serial_open takes: "COM3", "/dev/cu.usbmodem14101", "/dev/ttyUSB0"
+    [field] property name : string { get; set; }
+    // A human-readable name ("Arduino Uno (COM3)", "USB-Serial Controller")
+    [field] property description : string { get; set; }
+    [field, type_hint = `AsioPortType`]
+    property type : gmval { get; set; }
+    // USB only (0 otherwise): vendor id and product id, e.g. 0x2341 / 0x0043 for an Arduino Uno
+    [field] property vid : int32 { get; set; }
+    [field] property pid : int32 { get; set; }
+    // USB only ("" otherwise)
+    [field] property serial_number : string { get; set; }
+    [field] property manufacturer : string { get; set; }
+    [field] property product : string { get; set; }
+    // The system's id for the device (Windows hardware id, macOS IOKit path, Linux sysfs path)
+    [field] property hardware_id : string { get; set; }
+}
+
+// asio_serial_open / asio_serial_configure: every field is optional
+[global]
+class `[[AsioSerialSettings]]` prototype Object
+{
+    // Bits per second. Default 9600. Any value the driver accepts (e.g. 115200, 250000, 1000000)
+    [field, type_hint = `int32?`]
+    property baud_rate : gmval { get; set; }
+    // 5, 6, 7 or 8 (default)
+    [field, type_hint = `int32?`]
+    property data_bits : gmval { get; set; }
+    // Default AsioParity.None
+    [field, type_hint = `AsioParity?`]
+    property parity : gmval { get; set; }
+    // Default AsioStopBits.One
+    [field, type_hint = `AsioStopBits?`]
+    property stop_bits : gmval { get; set; }
+    // Default AsioFlowControl.None
+    [field, type_hint = `AsioFlowControl?`]
+    property flow_control : gmval { get; set; }
+    // Line states set right after opening. Many boards (Arduino) reset when DTR goes high. Default: left as the OS opens it
+    [field, type_hint = `bool?`]
+    property dtr : gmval { get; set; }
+    [field, type_hint = `bool?`]
+    property rts : gmval { get; set; }
+}
+
+// asio_serial_get_signals: the modem input lines
+[global]
+class `[[AsioSerialSignals]]` prototype Object
+{
+    [field] property cts : bool { get; set; }   // clear to send
+    [field] property dsr : bool { get; set; }   // data set ready
+    [field] property ri : bool { get; set; }    // ring indicator
+    [field] property cd : bool { get; set; }    // carrier detect
+}
+
+// asio_get_info
+[global]
+class `[[AsioInfo]]` prototype Object
+{
+    [field, type_hint = `AsioHandleType`]
+    property type : gmval { get; set; }
+    // Serial: the port name; VirtualSerial: the path a program opens (e.g. /dev/ttys004); WsClient: the URL path
+    [field] property name : string { get; set; }
+    // Connected (TCP / WebSocket) or open (serial / UDP / listening)
+    [field] property open : bool { get; set; }
+    [field] property remote_address : string { get; set; }
+    [field] property remote_port : int32 { get; set; }
+    [field] property local_port : int32 { get; set; }
+    // Bytes (streams) or messages (UDP / WebSocket) waiting to be read
+    [field] property available : int32 { get; set; }
+    // Totals since the handle was made
+    [field] property bytes_received : real { get; set; }
+    [field] property bytes_sent : real { get; set; }
+    // Bytes queued for sending, not yet written
+    [field] property send_queue : real { get; set; }
+    // Listeners / servers: connections accepted and still open
+    [field] property connections : int32 { get; set; }
+}
+
+// Options of asio_tcp_listen / asio_udp_open / asio_ws_listen: every field is optional
+[global]
+class `[[AsioSocketOptions]]` prototype Object
+{
+    // Local address to bind: "0.0.0.0" (every IPv4 interface, default), "127.0.0.1" (this machine only), "::" (IPv6)
+    [field, type_hint = `string?`]
+    property address : gmval { get; set; }
+    // SO_REUSEADDR. Default true for listeners, false for UDP
+    [field, type_hint = `bool?`]
+    property reuse_address : gmval { get; set; }
+    // UDP: allow sending to broadcast addresses (255.255.255.255). Default false
+    [field, type_hint = `bool?`]
+    property broadcast : gmval { get; set; }
+    // TCP: disable Nagle's algorithm (send small packets at once). Default true
+    [field, type_hint = `bool?`]
+    property no_delay : gmval { get; set; }
+    // Largest message accepted (UDP datagrams are at most 65507). Default 1 MiB for WebSockets
+    [field, type_hint = `int32?`]
+    property max_message_size : gmval { get; set; }
+}
+
+// asio_udp_last_sender: who sent the message read last
+[global]
+class `[[AsioEndpoint]]` prototype Object
+{
+    [field] property address : string { get; set; }
+    [field] property port : int32 { get; set; }
+}
+
+// asio_resolve's callback argument
+[global]
+class `[[AsioResolveResult]]` prototype Object
+{
+    [field] property success : bool { get; set; }
+    [field] property error : int32 { get; set; }
+    [field] property message : string { get; set; }
+    [field] property host : string { get; set; }
+    // Every address found, IPv4 first
+    [field, type_hint = `string[]`]
+    property addresses : gmval { get; set; }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Library
+// ---------------------------------------------------------------------------------------------------------------------
+
+// "GMAsio 0.1.0 (Boost 1.88.0)"
+[global, bind = typed_gml]
+function asio_get_version() : string;
+
+// Why the last call that failed did (the text stays until another call fails)
+[global, bind = typed_gml]
+function asio_last_error() : string;
+
+// Closes every handle, stops the I/O thread and drops every callback. Called at game end by itself; asio_* calls
+// after it start the I/O thread again.
+[global, finish_fn, bind = typed_gml]
+function asio_shutdown() : unit;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Handles: every kind
+// ---------------------------------------------------------------------------------------------------------------------
+
+[global, bind = typed_gml]
+function asio_is_valid(handle : int32) : bool;
+
+// What a handle is (AsioHandleType.None when it is not valid)
+[global, bind = typed_gml]
+function asio_get_type(handle : int32) : int32;
+
+[global, bind = typed_gml, type_hint = `AsioInfo`]
+function asio_get_info(handle : int32) : gmval;
+
+// Closes the handle and frees it (sends whatever is still queued first, when it can). A listener / server also
+// closes every connection it accepted. No event is sent for a handle you close yourself.
+[global, bind = typed_gml]
+function asio_close(handle : int32) : int32;
+
+// Bytes (streams) or messages (UDP / WebSocket) waiting to be read
+[global, bind = typed_gml]
+function asio_available(handle : int32) : int32;
+
+// Copies received bytes into a buffer, at most `size` from `offset`. Streams: everything available up to size.
+// Messages: the next whole message (returns BufferTooSmall and reads nothing when it does not fit; see
+// asio_next_message_size). Returns the number of bytes read (0 when nothing is waiting) or a negative AsioError.
+[global, bind = typed_gml]
+function asio_read(handle : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+// Streams: every byte available, as a string. Messages: the next message. "" when nothing is waiting.
+[global, bind = typed_gml]
+function asio_read_string(handle : int32) : string;
+
+// Streams: true when a whole line ending with `delimiter` ("\n", "\r\n", ";"...) is waiting
+[global, bind = typed_gml]
+function asio_has_line(handle : int32, delimiter : string) : bool;
+
+// Streams: the next line without its delimiter, or "" when no whole line is waiting (check asio_has_line first
+// when empty lines matter)
+[global, bind = typed_gml]
+function asio_read_line(handle : int32, delimiter : string) : string;
+
+// Messages: the size in bytes of the next message (0 when none is waiting)
+[global, bind = typed_gml]
+function asio_next_message_size(handle : int32) : int32;
+
+// Queues bytes from a buffer for sending and returns at once (the I/O thread writes them). Returns the bytes queued
+// or a negative AsioError. WebSocket: one binary message. UDP: use asio_udp_send.
+[global, bind = typed_gml]
+function asio_write(handle : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+// Same as asio_write with the bytes of a string (no terminating zero). WebSocket: one text message.
+[global, bind = typed_gml]
+function asio_write_string(handle : int32, text : string) : int32;
+
+// Listeners / servers: sends the string to every connection they accepted (WebSocket: a text message each).
+// Returns how many connections it was queued on.
+[global, bind = typed_gml]
+function asio_broadcast_string(listener : int32, text : string) : int32;
+
+// Same as asio_broadcast_string with bytes from a buffer (WebSocket: a binary message each)
+[global, bind = typed_gml]
+function asio_broadcast(listener : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Serial ports (RS-232, USB serial adapters, Arduino / ESP32 / CDC devices, Bluetooth SPP)
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Every serial port on the machine, with USB vendor / product ids where the OS has them
+[global, bind = typed_gml, type_hint = `AsioSerialPortInfo[]`]
+function asio_serial_list() : gmval;
+
+// HTML5 (Web Serial): shows the browser's port chooser, so call it within a few seconds of a click, tap or key press.
+// usb_vid / usb_pid (0 = any) filter the chooser. callback(event) gets PortAdded (name = the chosen port, which
+// asio_serial_list shows from then on) or Error (AccessDenied when the user cancels, Unsupported without Web Serial).
+// Desktop: every port can be opened without asking, so it returns Unsupported and the callback gets that Error.
+[global, bind = typed_gml]
+function asio_serial_request(usb_vid : int32, usb_pid : int32, callback : func) : int32;
+
+// Hot-plug: callback(event) gets PortAdded / PortRemoved (event.name = the port) whenever a port appears or goes.
+// The list is checked about twice a second on the I/O side. Calling it again replaces the callback.
+[global, bind = typed_gml]
+function asio_serial_watch(callback : func) : int32;
+
+[global, bind = typed_gml]
+function asio_serial_unwatch() : int32;
+
+// Opens a port and returns its handle. The callback gets Connected once it is open, then Data / Closed (unplugged) /
+// Error events. settings: an AsioSerialSettings (or undefined for 9600 8N1, no flow control).
+[global, bind = typed_gml]
+function asio_serial_open(port : string, [type_hint = `AsioSerialSettings?`] settings : gmval, callback : func) : int32;
+
+// Changes the settings of an open port (only the fields that are set)
+[global, bind = typed_gml]
+function asio_serial_configure(handle : int32, [type_hint = `AsioSerialSettings`] settings : gmval) : int32;
+
+// Output lines
+[global, bind = typed_gml]
+function asio_serial_set_dtr(handle : int32, state : bool) : int32;
+
+[global, bind = typed_gml]
+function asio_serial_set_rts(handle : int32, state : bool) : int32;
+
+// Holds the line in the break state for about `milliseconds`
+[global, bind = typed_gml]
+function asio_serial_send_break(handle : int32, milliseconds : int32) : int32;
+
+// Input lines (CTS, DSR, RI, CD). Undefined when the port has none (virtual ports)
+[global, bind = typed_gml, type_hint = `AsioSerialSignals?`]
+function asio_serial_get_signals(handle : int32) : gmval;
+
+// Drops bytes not yet read (Input), not yet sent (Output) or both
+[global, bind = typed_gml]
+function asio_serial_purge(handle : int32, [type_hint = `AsioPurge`] which : gmval) : int32;
+
+// macOS / Linux: makes a virtual serial port (a pseudo terminal). The returned handle is the "device" end: what you
+// write to it, a program that opens asio_get_info(handle).name reads, and the other way round. Use it to emulate a
+// device (test without hardware, bridge a network device to a serial program). Windows: Unsupported (use com0com).
+[global, bind = typed_gml]
+function asio_serial_create_virtual(callback : func) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// TCP
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Connects to host:port (a name or an IPv4 / IPv6 address). Returns the handle at once; the callback gets Connected
+// or Error (exactly one of them), then Data / Closed.
+[global, bind = typed_gml]
+function asio_tcp_connect(host : string, port : int32, callback : func) : int32;
+
+// Listens for connections on `port` (0 = any free port: read it from asio_get_info(handle).local_port).
+// Each connection arrives as an Accepted event; event.peer is its handle, and its events go to the same callback.
+[global, bind = typed_gml]
+function asio_tcp_listen(port : int32, [type_hint = `AsioSocketOptions?`] options : gmval, callback : func) : int32;
+
+[global, bind = typed_gml]
+function asio_tcp_set_no_delay(handle : int32, enabled : bool) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// UDP
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Opens a UDP socket bound to `port` (0 = any free port). Each datagram that arrives is one message.
+[global, bind = typed_gml]
+function asio_udp_open(port : int32, [type_hint = `AsioSocketOptions?`] options : gmval, callback : func) : int32;
+
+// Sends one datagram of `size` bytes from the buffer to host:port. host can be a name, an address, a multicast group
+// or "255.255.255.255" (needs options.broadcast). Returns the bytes queued or a negative AsioError.
+[global, bind = typed_gml]
+function asio_udp_send(handle : int32, host : string, port : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+[global, bind = typed_gml]
+function asio_udp_send_string(handle : int32, host : string, port : int32, text : string) : int32;
+
+// Who sent the message read last by asio_read / asio_read_string (undefined before any)
+[global, bind = typed_gml, type_hint = `AsioEndpoint?`]
+function asio_udp_last_sender(handle : int32) : gmval;
+
+// Multicast: receive what is sent to `group` (e.g. "239.255.0.1")
+[global, bind = typed_gml]
+function asio_udp_join_group(handle : int32, group : string) : int32;
+
+[global, bind = typed_gml]
+function asio_udp_leave_group(handle : int32, group : string) : int32;
+
+// Multicast: whether this machine also receives what it sends (default true), and how many routers it may cross
+[global, bind = typed_gml]
+function asio_udp_set_multicast_loopback(handle : int32, enabled : bool) : int32;
+
+[global, bind = typed_gml]
+function asio_udp_set_multicast_ttl(handle : int32, ttl : int32) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// DNS
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Looks up a host name. callback(AsioResolveResult) is called exactly once. Returns Ok or a negative AsioError.
+[global, bind = typed_gml]
+function asio_resolve(host : string, callback : func) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// WebSocket (Boost.Beast)
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Connects to "ws://host:port/path". Returns the handle at once; the callback gets Connected or Error (exactly one),
+// then Data (one per burst of messages) / Closed. wss:// (TLS) returns Unsupported.
+[global, bind = typed_gml]
+function asio_ws_connect(url : string, callback : func) : int32;
+
+// A WebSocket server on `port` (0 = any free port). Browsers and other clients connect to ws://<this machine>:port/
+// (any path). Each connection arrives as an Accepted event (event.peer = its handle, event.name = the path it asked for).
+[global, bind = typed_gml]
+function asio_ws_listen(port : int32, [type_hint = `AsioSocketOptions?`] options : gmval, callback : func) : int32;
+
+// Whether the message read last was text (true) or binary (false)
+[global, bind = typed_gml]
+function asio_ws_last_was_text(handle : int32) : bool;
