@@ -28,6 +28,11 @@ if(NOT EXISTS "${BOOST_ROOT}/boost/version.hpp")
 endif()
 
 target_include_directories(ext_third_party SYSTEM INTERFACE "${BOOST_ROOT}")
+
+# __FILE__ must not put the folders of the computer that builds into the library
+if(NOT MSVC)
+  target_compile_options(ext_third_party INTERFACE "-ffile-prefix-map=${BOOST_ROOT}=boost" "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+endif()
 target_compile_definitions(ext_third_party INTERFACE
   BOOST_ASIO_NO_DEPRECATED
   BOOST_ALL_NO_LIB            # header-only: no MSVC auto-link of boost_system / boost_date_time
