@@ -169,6 +169,11 @@ event fields and the first nine port-info fields have the same names and values.
 wrapper can pick the prefix by `os_type` (on HTML5, `asio_serial_*` is Web Serial). Android adds `usb_serial_request_permission` / `has_permission`, parity
 Mark/Space, DTR/DSR flow control and the port-info fields `driver`, `port_index`, `has_permission`.
 
+## Support
+
+GMAsio is free, also in games that you sell (see the licence). If it helps your game, you can support Kaguva Games
+on Ko-fi: https://ko-fi.com/kaguva. Tips pay for new extensions and test devices. They are never required.
+
 ## Licence
 
 GMAsio: free to use, also in games you sell. Your game's credits must say "Uses GMAsio by Kaguva Games". See [LICENSE](LICENSE).
