@@ -22,6 +22,19 @@ Not in this version: TLS on desktop (`wss://`, TLS sockets), Unix domain sockets
 and consoles (every call returns `undefined` there). On **Android**, serial ports go through the separate
 **UsbSerialForAndroid** extension (`usb_serial_*`) (see below).
 
+## When to use it
+
+**A good choice for:**
+
+- Talking to an Arduino or another serial device on Windows, macOS, Linux and in Chrome, Edge or Opera on a computer.
+- Tools and desktop games that want TCP, UDP, WebSockets and address lookup with one callback style, off the game's own thread.
+
+**Better with something else:**
+
+- Ordinary online games: GameMaker's own network functions do TCP, UDP and WebSockets, also on phones, with nothing to add.
+- Secure connections (wss or TLS) on a computer: this version has none. GameMaker's own WebSockets have wss.
+- Serial devices on Android: use UsbSerialForAndroid. This one has no Android or iOS version.
+
 ## How it works
 
 - Every port, socket and server is a **handle** (an integer > 0). Creating one returns the handle or a negative
